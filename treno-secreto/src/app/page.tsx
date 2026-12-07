@@ -217,8 +217,8 @@ export default function Inicio() {
           ))}
         </ol>
         <AvisoSigilo>
-          O resultado é guardado criptografado com a senha de cada participante. Nem o organizador, nem quem tem acesso
-          ao servidor consegue ver quem tirou quem.
+          O resultado é guardado criptografado, e cada participante só consegue abrir o seu. Nem o organizador nem os
+          outros participantes conseguem ver quem tirou quem.
         </AvisoSigilo>
       </section>
     </>

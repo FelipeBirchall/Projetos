@@ -8,7 +8,7 @@ import ListaDesejosEditor from "@/components/ListaDesejosEditor";
 import Presente from "@/components/Presente";
 import { api, ErroApi, type InfoGrupo } from "@/lib/cliente";
 
-type Eu = { nome: string; listaDesejos: string[]; visualizou: boolean };
+type Eu = { nome: string; listaDesejos: string[]; visualizou: boolean; pedidoNovaSenhaPendente?: boolean };
 
 /** Tenta os dados de quem está logado; sem sessão, cai para as informações públicas do grupo. */
 async function buscarDados(id: string): Promise<{ grupo: InfoGrupo | null; eu: Eu | null; erro: string }> {
@@ -86,6 +86,15 @@ export default function PaginaDoGrupo() {
 
       {eu ? (
         <>
+          {eu.pedidoNovaSenhaPendente && (
+            <section className="cartao">
+              <h2>Pedido de nova senha</h2>
+              <Aviso tipo="erro">
+                Alguém pediu para trocar a senha da sua conta, e o pedido está aguardando o organizador. Se foi você,
+                tudo certo! Se <strong>não foi você</strong>, avise o organizador para recusar o pedido.
+              </Aviso>
+            </section>
+          )}
           {grupo.status === "sorteado" ? (
             <section className="cartao dourado">
               <Enfeite tipo="meia" atraso={-0.8} />
@@ -140,6 +149,7 @@ function Acesso({ grupo, aoEntrar }: { grupo: InfoGrupo; aoEntrar: () => void })
   const [confirmacao, setConfirmacao] = useState("");
   const [erro, setErro] = useState("");
   const [enviando, setEnviando] = useState(false);
+  const [esqueci, setEsqueci] = useState(false);
 
   async function enviar(e: React.FormEvent) {
     e.preventDefault();
@@ -176,6 +186,7 @@ function Acesso({ grupo, aoEntrar }: { grupo: InfoGrupo; aoEntrar: () => void })
           className={aba === "cadastrar" ? "ativa" : ""}
           onClick={() => {
             setAba("cadastrar");
+            setEsqueci(false);
             setErro("");
           }}
         >
@@ -188,6 +199,7 @@ function Acesso({ grupo, aoEntrar }: { grupo: InfoGrupo; aoEntrar: () => void })
           className={aba === "entrar" ? "ativa" : ""}
           onClick={() => {
             setAba("entrar");
+            setEsqueci(false);
             setErro("");
           }}
         >
@@ -195,7 +207,9 @@ function Acesso({ grupo, aoEntrar }: { grupo: InfoGrupo; aoEntrar: () => void })
         </button>
       </div>
 
-      {aba === "cadastrar" && !grupo.cadastroAberto ? (
+      {aba === "entrar" && esqueci ? (
+        <EsqueciSenha grupoId={grupo.id} nomeInicial={nome} aoVoltar={() => setEsqueci(false)} />
+      ) : aba === "cadastrar" && !grupo.cadastroAberto ? (
         <Aviso tipo="info">
           {grupo.status === "sorteado"
             ? "O sorteio já foi feito, então não dá mais para entrar. Fale com o organizador."
@@ -240,8 +254,8 @@ function Acesso({ grupo, aoEntrar }: { grupo: InfoGrupo; aoEntrar: () => void })
           )}
           {aba === "cadastrar" && (
             <Aviso tipo="info">
-              <strong>Guarde bem essa senha!</strong> Só com ela dá para ver quem você tirou. Ninguém consegue
-              recuperá-la. Se esquecer, o organizador terá que refazer o sorteio.
+              <strong>Guarde bem essa senha!</strong> Só com ela dá para ver quem você tirou. Se esquecer, use
+              &quot;Esqueci minha senha&quot; na aba Entrar: o organizador precisa aprovar a troca.
             </Aviso>
           )}
           <Aviso tipo="erro">{erro}</Aviso>
@@ -260,8 +274,117 @@ function Acesso({ grupo, aoEntrar }: { grupo: InfoGrupo; aoEntrar: () => void })
               </>
             )}
           </button>
+          {aba === "entrar" && (
+            <button
+              type="button"
+              className="botao-texto"
+              style={{ justifySelf: "center" }}
+              onClick={() => {
+                setEsqueci(true);
+                setErro("");
+              }}
+            >
+              Esqueci minha senha
+            </button>
+          )}
         </form>
       )}
     </section>
+  );
+}
+
+/** "Esqueci minha senha": cria um pedido que o organizador precisa aprovar. */
+function EsqueciSenha({ grupoId, nomeInicial, aoVoltar }: { grupoId: string; nomeInicial: string; aoVoltar: () => void }) {
+  const [nome, setNome] = useState(nomeInicial);
+  const [novaSenha, setNovaSenha] = useState("");
+  const [confirmacao, setConfirmacao] = useState("");
+  const [erro, setErro] = useState("");
+  const [enviando, setEnviando] = useState(false);
+  const [enviado, setEnviado] = useState(false);
+
+  async function enviar(e: React.FormEvent) {
+    e.preventDefault();
+    setErro("");
+    if (novaSenha !== confirmacao) {
+      setErro("As senhas não são iguais.");
+      return;
+    }
+    setEnviando(true);
+    try {
+      await api(`/api/grupos/${grupoId}/esqueci-senha`, { metodo: "POST", corpo: { nome, novaSenha } });
+      setEnviado(true);
+    } catch (e) {
+      setErro((e as Error).message);
+    } finally {
+      setEnviando(false);
+    }
+  }
+
+  if (enviado) {
+    return (
+      <div className="troca-aba">
+        <Aviso tipo="sucesso">
+          <strong>Pedido enviado!</strong> Agora avise o organizador (no grupo dos amigos, por exemplo) para aprovar a
+          troca. Depois da aprovação, entre com a senha nova. Até lá, a senha antiga continua valendo.
+        </Aviso>
+        <div className="acoes" style={{ justifyContent: "center" }}>
+          <button type="button" className="botao contorno pequeno" onClick={aoVoltar}>
+            Voltar para entrar
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <form className="formulario troca-aba" onSubmit={enviar}>
+      <p className="texto-suave">
+        Escreva seu nome e a senha nova. A troca só vale depois que o <strong>organizador aprovar</strong>, e você continua
+        vendo o mesmo amigo secreto.
+      </p>
+      <label className="campo">
+        <span>Seu nome</span>
+        <input
+          required
+          minLength={2}
+          maxLength={40}
+          autoComplete="username"
+          placeholder="O mesmo nome que você usou no cadastro"
+          value={nome}
+          onChange={(e) => setNome(e.target.value)}
+        />
+      </label>
+      <label className="campo">
+        <span>Nova senha</span>
+        <CampoSenha
+          required
+          minLength={4}
+          maxLength={100}
+          autoComplete="new-password"
+          value={novaSenha}
+          onChange={(e) => setNovaSenha(e.target.value)}
+        />
+        <small>Mínimo de 4 caracteres.</small>
+      </label>
+      <label className="campo">
+        <span>Repita a nova senha</span>
+        <CampoSenha required autoComplete="new-password" value={confirmacao} onChange={(e) => setConfirmacao(e.target.value)} />
+      </label>
+      <Aviso tipo="erro">{erro}</Aviso>
+      <button className="botao largo" disabled={enviando}>
+        {enviando ? (
+          <>
+            <Floco tamanho={20} className="girando" /> Enviando pedido...
+          </>
+        ) : (
+          <>
+            <IconeChave tamanho={22} /> Pedir nova senha
+          </>
+        )}
+      </button>
+      <button type="button" className="botao-texto" style={{ justifySelf: "center" }} onClick={aoVoltar}>
+        Lembrei a senha, voltar
+      </button>
+    </form>
   );
 }

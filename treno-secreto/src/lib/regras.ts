@@ -1,6 +1,7 @@
 import { atualizarGrupo, criarGrupo, lerGrupo } from "./armazenamento";
 import {
   cifrarPara,
+  credenciaisDeSenha,
   criarCredenciais,
   decifrarCom,
   derivarChave,
@@ -8,11 +9,12 @@ import {
   iguaisSemVazarTempo,
   novoId,
   novoToken,
+  reembrulharChavePrivada,
   senhaConfere,
 } from "./cripto";
-import type { Sessao } from "./sessao";
+import { chaveCustodia, type Sessao } from "./sessao";
 import { sortearCiclo } from "./sorteio";
-import { ErroNegocio, type Grupo, type Participante } from "./tipos";
+import { ErroNegocio, type Grupo, type Participante, type PedidoNovaSenha } from "./tipos";
 
 export const MIN_PARTICIPANTES = 3;
 export const MAX_PARTICIPANTES = 100;
@@ -173,9 +175,12 @@ export async function cadastrar(grupoId: string, nome: string, senha: string) {
       listaDesejos: [],
       tentativasFalhas: 0,
       bloqueadoAte: null,
+      chavePrivadaServidor: reembrulharChavePrivada(credenciais.chavePrivadaCifrada, credenciais.chave, chaveCustodia()),
+      senhaRedefinidaEm: null,
+      pedidoNovaSenha: null,
     };
     g.participantes.push(participante);
-    return { participanteId: participante.id, chave: credenciais.chave };
+    return { participanteId: participante.id, chave: credenciais.chave, versaoChave: credenciais.saltChave };
   });
 }
 
@@ -200,21 +205,54 @@ export async function entrar(grupoId: string, nome: string, senha: string) {
         };
       }
       const restam = MAX_TENTATIVAS - p.tentativasFalhas;
-      return { erro: new ErroNegocio(401, `Nome ou senha inválidos. Restam ${restam} tentativa(s).`) };
+      // Alarme: se a senha foi trocada por um "esqueci minha senha", o dono da conta fica sabendo.
+      const aviso = p.senhaRedefinidaEm
+        ? ` Atenção: a senha desta pessoa foi trocada em ${dataHora(p.senhaRedefinidaEm)}. Se não foi você, fale com o organizador.`
+        : "";
+      return { erro: new ErroNegocio(401, `Nome ou senha inválidos. Restam ${restam} tentativa(s).${aviso}`) };
     }
 
     p.tentativasFalhas = 0;
     p.bloqueadoAte = null;
-    return { participanteId: p.id, chave: await derivarChave(p, senha) };
+    const chave = await derivarChave(p, senha);
+    garantirCustodia(p, chave);
+    return { participanteId: p.id, chave, versaoChave: p.saltChave };
   });
   // O erro é lançado só depois de gravar o contador de tentativas.
   if ("erro" in resultado && resultado.erro) throw resultado.erro;
-  return resultado as { participanteId: string; chave: string };
+  return resultado as { participanteId: string; chave: string; versaoChave: string };
+}
+
+function dataHora(iso: string) {
+  return new Date(iso).toLocaleString("pt-BR", {
+    timeZone: "America/Sao_Paulo",
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+/**
+ * Quem se cadastrou antes do "esqueci minha senha" ainda não tem a cópia de custódia:
+ * ela é criada no próximo login (ou ao abrir o presente), quando temos a chave da senha.
+ */
+function garantirCustodia(p: Participante, chave: string) {
+  if (p.chavePrivadaServidor) return;
+  try {
+    p.chavePrivadaServidor = reembrulharChavePrivada(p.chavePrivadaCifrada, chave, chaveCustodia());
+  } catch {
+    /* chave inválida: não cria a cópia */
+  }
 }
 
 function participanteDaSessao(g: Grupo, s: Sessao | null) {
   const p = s && g.participantes.find((x) => x.id === s.participanteId);
   if (!p) throw new ErroNegocio(401, "Sua sessão expirou. Entre novamente.");
+  // Sessão aberta com uma senha que já foi trocada: não vale mais.
+  if (s.versaoChave && s.versaoChave !== p.saltChave) {
+    throw new ErroNegocio(401, "Sua senha foi trocada. Entre novamente com a senha nova.");
+  }
   return p;
 }
 
@@ -223,7 +261,13 @@ export async function meusDados(grupoId: string, s: Sessao | null) {
   const p = participanteDaSessao(g, s);
   return {
     grupo: infoPublica(g),
-    eu: { nome: p.nome, listaDesejos: p.listaDesejos, visualizou: p.visualizou },
+    eu: {
+      nome: p.nome,
+      listaDesejos: p.listaDesejos,
+      visualizou: p.visualizou,
+      // Alarme para o dono da conta: alguém pediu para trocar a senha dele.
+      pedidoNovaSenhaPendente: !!p.pedidoNovaSenha,
+    },
   };
 }
 
@@ -243,6 +287,7 @@ export async function revelarAmigo(grupoId: string, s: Sessao | null) {
     const amigo = g.participantes.find((x) => x.id === amigoId);
     if (!amigo) throw new ErroNegocio(500, "Resultado inválido. Peça ao organizador para refazer o sorteio.");
     p.visualizou = true;
+    garantirCustodia(p, s!.chave);
     return { nome: amigo.nome, listaDesejos: amigo.listaDesejos };
   });
 }
@@ -280,9 +325,19 @@ function visaoAdmin(g: Grupo) {
     grupo: infoPublica(g),
     sorteadoEm: g.sorteadoEm,
     participantes: g.participantes
-      .map((p) => ({ id: p.id, nome: p.nome, criadoEm: p.criadoEm, visualizou: p.visualizou }))
+      .map((p) => ({
+        id: p.id,
+        nome: p.nome,
+        criadoEm: p.criadoEm,
+        visualizou: p.visualizou,
+        senhaRedefinidaEm: p.senhaRedefinidaEm ?? null,
+      }))
       .sort(porNome),
     exclusoes: g.exclusoes,
+    pedidosNovaSenha: g.participantes
+      .filter((p) => p.pedidoNovaSenha)
+      .map((p) => ({ id: p.id, nome: p.nome, criadoEm: p.pedidoNovaSenha!.criadoEm }))
+      .sort((a, b) => a.criadoEm.localeCompare(b.criadoEm)),
   };
 }
 
@@ -378,4 +433,111 @@ export async function reabrir(grupoId: string, token: string | null) {
     if (prazoEncerrado(g)) g.prazoCadastro = null;
     return visaoAdmin(g);
   });
+}
+
+// ---------------------------------------------------------------- esqueci minha senha
+
+/** Tempo mínimo entre dois pedidos de nova senha para a mesma pessoa. */
+export const ESPERA_ENTRE_PEDIDOS_MS = 30_000;
+
+/**
+ * "Esqueci minha senha": a pessoa informa o nome e a senha nova. Nada muda até o organizador
+ * aprovar — a senha antiga continua valendo. A senha nova não é guardada: guardamos só o hash
+ * e a chave privada já cifrada com ela, prontos para entrar em vigor na aprovação.
+ */
+export async function pedirNovaSenha(grupoId: string, nome: string, novaSenha: string) {
+  validarSenha(novaSenha);
+  const g0 = await lerGrupo(grupoId);
+  const p0 = g0.participantes.find((x) => normalizarNome(x.nome) === normalizarNome(nome));
+  if (!p0) throw new ErroNegocio(404, "Não encontramos ninguém com esse nome no grupo.");
+
+  // Gera as credenciais fora da fila (é a parte lenta). Sem cópia de custódia, precisa de um par novo.
+  const cred: Awaited<ReturnType<typeof credenciaisDeSenha>> & { chavePublica?: string; chavePrivadaCifrada?: string } =
+    p0.chavePrivadaServidor ? await credenciaisDeSenha(novaSenha) : await criarCredenciais(novaSenha);
+
+  return atualizarGrupo(grupoId, (g) => {
+    const p = g.participantes.find((x) => x.id === p0.id);
+    if (!p) throw new ErroNegocio(404, "Não encontramos ninguém com esse nome no grupo.");
+    if (p.pedidoNovaSenha && Date.now() - Date.parse(p.pedidoNovaSenha.criadoEm) < ESPERA_ENTRE_PEDIDOS_MS) {
+      throw new ErroNegocio(429, "Já existe um pedido recente para essa pessoa. Aguarde o organizador aprovar.");
+    }
+    const base = {
+      criadoEm: new Date().toISOString(),
+      saltSenha: cred.saltSenha,
+      senhaHash: cred.senhaHash,
+      saltChave: cred.saltChave,
+    };
+    let pedido: PedidoNovaSenha;
+    if (p.chavePrivadaServidor) {
+      // Caminho normal: mesma chave privada, só que agora protegida pela senha nova.
+      let chavePrivadaCifrada: string;
+      try {
+        chavePrivadaCifrada = reembrulharChavePrivada(p.chavePrivadaServidor, chaveCustodia(), cred.chave);
+      } catch {
+        throw new ErroNegocio(500, "Não foi possível recuperar esta conta. Fale com o organizador.");
+      }
+      pedido = { ...base, chavePrivadaCifrada };
+    } else {
+      // Conta antiga, sem cópia de custódia: só dá antes do sorteio (não há resultado a preservar).
+      if (g.status === "sorteado") {
+        throw new ErroNegocio(
+          409,
+          "Esta conta foi criada antes da recuperação de senha existir, então a troca exige refazer o sorteio. Fale com o organizador.",
+        );
+      }
+      if (!cred.chavePublica || !cred.chavePrivadaCifrada) throw new ErroNegocio(503, "Tente de novo em instantes.");
+      pedido = {
+        ...base,
+        chavePrivadaCifrada: cred.chavePrivadaCifrada,
+        chavePublica: cred.chavePublica,
+        chavePrivadaServidor: reembrulharChavePrivada(cred.chavePrivadaCifrada, cred.chave, chaveCustodia()),
+      };
+    }
+    p.pedidoNovaSenha = pedido;
+    return { ok: true };
+  });
+}
+
+/** O organizador aprova (a senha nova passa a valer) ou recusa (o pedido é descartado). */
+export async function responderPedidoNovaSenha(
+  grupoId: string,
+  token: string | null,
+  participanteId: string,
+  aprovar: boolean,
+) {
+  const resultado = await atualizarGrupo(grupoId, (g) => {
+    exigirAdmin(g, token);
+    const p = g.participantes.find((x) => x.id === participanteId);
+    if (!p) throw new ErroNegocio(404, "Participante não encontrado.");
+    const pedido = p.pedidoNovaSenha;
+    if (!pedido) throw new ErroNegocio(404, "Não há pedido de nova senha para essa pessoa.");
+    p.pedidoNovaSenha = null;
+
+    if (aprovar) {
+      if (pedido.chavePublica && p.amigoCifrado) {
+        // O pedido gerou um par de chaves novo antes do sorteio, e o sorteio aconteceu depois:
+        // o resultado foi cifrado para o par antigo. Descartamos o pedido (gravando) e avisamos.
+        return {
+          erro: new ErroNegocio(
+            409,
+            "O sorteio aconteceu depois desse pedido, então ele não vale mais. Peça para a pessoa pedir a nova senha de novo.",
+          ),
+        };
+      }
+      p.senhaHash = pedido.senhaHash;
+      p.saltSenha = pedido.saltSenha;
+      p.saltChave = pedido.saltChave;
+      p.chavePrivadaCifrada = pedido.chavePrivadaCifrada;
+      if (pedido.chavePublica) {
+        p.chavePublica = pedido.chavePublica;
+        p.chavePrivadaServidor = pedido.chavePrivadaServidor;
+      }
+      p.tentativasFalhas = 0;
+      p.bloqueadoAte = null;
+      p.senhaRedefinidaEm = new Date().toISOString();
+    }
+    return { painel: visaoAdmin(g) };
+  });
+  if ("erro" in resultado && resultado.erro) throw resultado.erro;
+  return (resultado as { painel: ReturnType<typeof visaoAdmin> }).painel;
 }

@@ -290,9 +290,9 @@ describe("sorteio completo e revelação (RN08–RN16)", () => {
   it("RN02 / RN21: o painel do organizador não tem nada que ligue as pessoas", async () => {
     const painel = await painelAdmin(grupoId, token);
     const texto = JSON.stringify(painel);
-    expect(texto).not.toMatch(/amigoCifrado|chave|senha|salt/i);
+    expect(texto).not.toMatch(/amigoCifrado|cifrad|chavePrivada|chavePublica|chaveServidor|senhaHash|saltSenha|saltChave|"chave"|tirou/i);
     for (const p of painel.participantes) {
-      expect(Object.keys(p).sort()).toEqual(["criadoEm", "id", "nome", "visualizou"]);
+      expect(Object.keys(p).sort()).toEqual(["criadoEm", "id", "nome", "senhaRedefinidaEm", "visualizou"]);
     }
   });
 

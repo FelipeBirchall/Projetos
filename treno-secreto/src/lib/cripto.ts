@@ -40,11 +40,28 @@ async function derivar(senha: string, salt: string, tamanho: number) {
  * - a chave pública (para o sorteio cifrar o amigo secreto para ela);
  * - a chave privada CIFRADA com uma chave derivada da senha (só ela abre).
  */
-export async function criarCredenciais(senha: string) {
+/** Hash para conferir a senha + chave derivada que protege a chave privada (salts novos). */
+export async function credenciaisDeSenha(senha: string) {
   const saltSenha = crypto.randomBytes(16).toString("hex");
   const saltChave = crypto.randomBytes(16).toString("hex");
   const senhaHash = await derivar(senha, saltSenha, 64);
   const chave = await derivar(senha, saltChave, 32);
+  return { saltSenha, saltChave, senhaHash, chave };
+}
+
+/**
+ * Abre a chave privada com uma senha (passphrase) e a fecha de novo com outra.
+ * É assim que a custódia do servidor e a troca de senha funcionam sem trocar o par de chaves
+ * (e, portanto, sem perder o resultado do sorteio já cifrado).
+ */
+export function reembrulharChavePrivada(pemCifrado: string, passphraseAtual: string, novaPassphrase: string) {
+  return crypto
+    .createPrivateKey({ key: pemCifrado, format: "pem", passphrase: passphraseAtual })
+    .export({ type: "pkcs8", format: "pem", cipher: "aes-256-cbc", passphrase: novaPassphrase }) as string;
+}
+
+export async function criarCredenciais(senha: string) {
+  const { saltSenha, saltChave, senhaHash, chave } = await credenciaisDeSenha(senha);
 
   const { publicKey, privateKey } = await gerarParDeChaves("rsa", {
     modulusLength: 2048,
