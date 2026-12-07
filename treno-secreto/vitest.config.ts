@@ -9,7 +9,7 @@ export default defineConfig({
     environment: "node",
     include: ["testes/**/*.test.ts"],
     setupFiles: ["testes/preparacao.ts"],
-    testTimeout: 60_000,
+    testTimeout: 180_000, // geração de chaves RSA fica lenta com vários arquivos de teste rodando juntos
     hookTimeout: 60_000,
   },
 });

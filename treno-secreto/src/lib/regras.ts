@@ -331,6 +331,8 @@ function visaoAdmin(g: Grupo) {
         criadoEm: p.criadoEm,
         visualizou: p.visualizou,
         senhaRedefinidaEm: p.senhaRedefinidaEm ?? null,
+        // Já entrou no site depois do "esqueci minha senha" existir (tem cópia de custódia)?
+        recuperacaoAtiva: !!p.chavePrivadaServidor,
       }))
       .sort(porNome),
     exclusoes: g.exclusoes,
@@ -478,13 +480,8 @@ export async function pedirNovaSenha(grupoId: string, nome: string, novaSenha: s
       }
       pedido = { ...base, chavePrivadaCifrada };
     } else {
-      // Conta antiga, sem cópia de custódia: só dá antes do sorteio (não há resultado a preservar).
-      if (g.status === "sorteado") {
-        throw new ErroNegocio(
-          409,
-          "Esta conta foi criada antes da recuperação de senha existir, então a troca exige refazer o sorteio. Fale com o organizador.",
-        );
-      }
+      // Conta antiga, sem cópia de custódia: gera um par de chaves novo. Se o sorteio já aconteceu,
+      // o amigo dela é deduzido na aprovação (veja deduzirAmigo).
       if (!cred.chavePublica || !cred.chavePrivadaCifrada) throw new ErroNegocio(503, "Tente de novo em instantes.");
       pedido = {
         ...base,
@@ -498,6 +495,65 @@ export async function pedirNovaSenha(grupoId: string, nome: string, novaSenha: s
   });
 }
 
+/**
+ * Recupera quem uma pessoa tirou sem a chave dela, usando as cópias de custódia dos OUTROS
+ * participantes (só em memória: nada é gravado nem mostrado).
+ *
+ * O sorteio é um círculo único em que cada pessoa é tirada por exatamente uma outra:
+ * - Se todos os outros têm a recuperação ativa, sobra exatamente um nome: é o amigo dela.
+ * - Se mais UMA pessoa não tem (Y), sobram dois nomes. Seguindo o círculo a partir de cada um,
+ *   um dos caminhos termina na própria pessoa e fecharia um "círculo menor" — o que o sorteio
+ *   nunca gera. O outro caminho termina em Y: esse é o amigo dela.
+ * - Com duas ou mais pessoas além dela sem recuperação, há mais de uma resposta possível:
+ *   o site não chuta e pede que elas entrem no site uma vez.
+ */
+function deduzirAmigo(g: Grupo, alvo: Participante): string {
+  const outros = g.participantes.filter((q) => q.id !== alvo.id);
+  const semRecuperacao = outros.filter((q) => !q.chavePrivadaServidor || !q.amigoCifrado);
+  if (semRecuperacao.length > 1) {
+    throw new ErroNegocio(
+      409,
+      `Para recuperar a conta de ${alvo.nome} sem refazer o sorteio, no máximo mais uma pessoa pode estar sem a recuperação de senha ativada. Ainda não ativaram: ${semRecuperacao.map((q) => q.nome).join(", ")}. Peça para pelo menos ${semRecuperacao.length - 1} delas entrar(em) no site uma vez com a senha. Depois disso, aprove de novo (o pedido continua aqui).`,
+    );
+  }
+
+  const falha = () => new ErroNegocio(500, "Não foi possível recuperar o resultado. Será preciso refazer o sorteio.");
+  const custodia = chaveCustodia();
+  const tirouQuem = new Map<string, string>(); // quem dá → quem recebe (só dos que têm recuperação)
+  try {
+    for (const q of outros) {
+      if (!q.chavePrivadaServidor || !q.amigoCifrado) continue;
+      tirouQuem.set(q.id, decifrarCom({ ...q, chavePrivadaCifrada: q.chavePrivadaServidor }, custodia, q.amigoCifrado));
+    }
+  } catch {
+    throw falha();
+  }
+  const recebidos = new Set(tirouQuem.values());
+  if (recebidos.size !== tirouQuem.size) throw falha();
+  const naoTirados = g.participantes.map((q) => q.id).filter((idq) => !recebidos.has(idq));
+
+  if (semRecuperacao.length === 0) {
+    if (naoTirados.length !== 1 || naoTirados[0] === alvo.id) throw falha();
+    return naoTirados[0];
+  }
+
+  // Mais uma pessoa (Y) sem recuperação: escolhe o candidato cujo caminho no círculo termina em Y.
+  const y = semRecuperacao[0];
+  if (naoTirados.length !== 2) throw falha();
+  const fimDoCaminho = (inicio: string) => {
+    let atual = inicio;
+    for (let i = 0; i <= g.participantes.length; i++) {
+      const proximo = tirouQuem.get(atual);
+      if (!proximo) return atual; // chegou em quem não tem resultado conhecido (alvo ou Y)
+      atual = proximo;
+    }
+    return null;
+  };
+  const candidatos = naoTirados.filter((r) => r !== alvo.id && fimDoCaminho(r) === y.id);
+  if (candidatos.length !== 1) throw falha();
+  return candidatos[0];
+}
+
 /** O organizador aprova (a senha nova passa a valer) ou recusa (o pedido é descartado). */
 export async function responderPedidoNovaSenha(
   grupoId: string,
@@ -505,24 +561,19 @@ export async function responderPedidoNovaSenha(
   participanteId: string,
   aprovar: boolean,
 ) {
-  const resultado = await atualizarGrupo(grupoId, (g) => {
+  return atualizarGrupo(grupoId, (g) => {
     exigirAdmin(g, token);
     const p = g.participantes.find((x) => x.id === participanteId);
     if (!p) throw new ErroNegocio(404, "Participante não encontrado.");
     const pedido = p.pedidoNovaSenha;
     if (!pedido) throw new ErroNegocio(404, "Não há pedido de nova senha para essa pessoa.");
-    p.pedidoNovaSenha = null;
 
     if (aprovar) {
+      // Par de chaves novo depois do sorteio (conta antiga): o resultado foi cifrado para o par antigo.
+      // Deduzimos o amigo e o ciframos de novo para o par novo. Se não der, o erro mantém o pedido.
+      let novoAmigoCifrado: string | null = null;
       if (pedido.chavePublica && p.amigoCifrado) {
-        // O pedido gerou um par de chaves novo antes do sorteio, e o sorteio aconteceu depois:
-        // o resultado foi cifrado para o par antigo. Descartamos o pedido (gravando) e avisamos.
-        return {
-          erro: new ErroNegocio(
-            409,
-            "O sorteio aconteceu depois desse pedido, então ele não vale mais. Peça para a pessoa pedir a nova senha de novo.",
-          ),
-        };
+        novoAmigoCifrado = cifrarPara(pedido.chavePublica, deduzirAmigo(g, p));
       }
       p.senhaHash = pedido.senhaHash;
       p.saltSenha = pedido.saltSenha;
@@ -532,12 +583,12 @@ export async function responderPedidoNovaSenha(
         p.chavePublica = pedido.chavePublica;
         p.chavePrivadaServidor = pedido.chavePrivadaServidor;
       }
+      if (novoAmigoCifrado) p.amigoCifrado = novoAmigoCifrado;
       p.tentativasFalhas = 0;
       p.bloqueadoAte = null;
       p.senhaRedefinidaEm = new Date().toISOString();
     }
-    return { painel: visaoAdmin(g) };
+    p.pedidoNovaSenha = null;
+    return visaoAdmin(g);
   });
-  if ("erro" in resultado && resultado.erro) throw resultado.erro;
-  return (resultado as { painel: ReturnType<typeof visaoAdmin> }).painel;
 }

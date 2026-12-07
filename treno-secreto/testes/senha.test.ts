@@ -8,6 +8,7 @@ import * as rotaRevelar from "@/app/api/grupos/[id]/revelar/route";
 import * as rotaSenhas from "@/app/api/grupos/[id]/admin/senhas/route";
 import { atualizarGrupo, lerGrupo, PASTA_DADOS } from "@/lib/armazenamento";
 import {
+  adicionarExclusao,
   cadastrar,
   criarNovoGrupo,
   entrar,
@@ -193,22 +194,130 @@ describe("contas antigas (criadas antes do recurso, sem cópia de custódia)", (
     await expect(revelarAmigo(id, sessaoDeLogin(id, login))).resolves.toHaveProperty("nome");
   });
 
-  it("depois do sorteio, sem cópia de custódia, o pedido é recusado com explicação", async () => {
-    const { id, adminToken } = await grupoCom(["Ana", "Bruno", "Carla"]);
+  it("depois do sorteio, com os outros ativados: recupera o MESMO amigo (dedução pelo círculo)", async () => {
+    const { id, adminToken, sessoes, ids } = await grupoCom(["Ana", "Bruno", "Carla", "Diego", "Elisa"]);
     await sortear(id, adminToken);
-    await tirarCustodia(id);
-    await esperaErro(pedirNovaSenha(id, "Carla", "carla-nova"), 409, "refazer o sorteio");
+    const original = await revelarAmigo(id, sessoes.Carla);
+    // Carla é uma conta antiga (sem custódia) e esqueceu a senha; os outros já entraram depois do recurso.
+    await atualizarGrupo(id, (g) => {
+      delete g.participantes.find((p) => p.nome === "Carla")!.chavePrivadaServidor;
+    });
+    await pedirNovaSenha(id, "Carla", "carla-nova");
+    await responderPedidoNovaSenha(id, adminToken, ids.Carla, true);
+    const login = await entrar(id, "Carla", "carla-nova");
+    expect(await revelarAmigo(id, sessaoDeLogin(id, login))).toEqual(original);
+    // Ninguém mais foi afetado.
+    for (const nome of ["Ana", "Bruno", "Diego", "Elisa"]) {
+      await expect(revelarAmigo(id, sessoes[nome])).resolves.toHaveProperty("nome");
+    }
   });
 
-  it("pedido feito antes do sorteio e aprovado depois dele é descartado, sem estragar a conta", async () => {
+  it("a dedução acerta sempre: um sorteio de cada tamanho, de 3 a 8 pessoas, com casais, recuperando uma pessoa aleatória", async () => {
+    for (let rodada = 0; rodada < 6; rodada++) {
+      const n = 3 + (rodada % 6);
+      const nomes = Array.from({ length: n }, (_, i) => `P${i}`);
+      const { id, adminToken, sessoes, ids } = await grupoCom(nomes);
+      if (n >= 4) await adicionarExclusao(id, adminToken, ids.P0, ids.P1);
+      await sortear(id, adminToken);
+      const alvo = nomes[Math.floor(Math.random() * n)];
+      const original = await revelarAmigo(id, sessoes[alvo]);
+      await atualizarGrupo(id, (g) => {
+        delete g.participantes.find((p) => p.nome === alvo)!.chavePrivadaServidor;
+      });
+      await pedirNovaSenha(id, alvo, "nova-senha");
+      await responderPedidoNovaSenha(id, adminToken, ids[alvo], true);
+      const login = await entrar(id, alvo, "nova-senha");
+      expect(await revelarAmigo(id, sessaoDeLogin(id, login))).toEqual(original);
+    }
+  }, 240_000);
+
+  it("com 2+ outras pessoas sem recuperação, diz quem falta e o pedido continua; depois funciona", async () => {
+    const { id, adminToken, sessoes, ids } = await grupoCom(["Ana", "Bruno", "Carla", "Diego"]);
+    await sortear(id, adminToken);
+    const original = await revelarAmigo(id, sessoes.Diego);
+    await tirarCustodia(id); // grupo inteiro criado antes do recurso
+    await pedirNovaSenha(id, "Diego", "diego-novo");
+    await esperaErro(responderPedidoNovaSenha(id, adminToken, ids.Diego, true), 409, "Ana, Bruno, Carla");
+    expect((await painelAdmin(id, adminToken)).pedidosNovaSenha.map((p) => p.nome)).toEqual(["Diego"]);
+    await esperaErro(entrar(id, "Diego", "diego-novo"), 401); // nada mudou ainda
+
+    await entrar(id, "Ana", "senha-Ana"); // ainda faltam Bruno e Carla (2)
+    await esperaErro(responderPedidoNovaSenha(id, adminToken, ids.Diego, true), 409, "Bruno, Carla");
+    await entrar(id, "Bruno", "senha-Bruno"); // falta só a Carla (1): já dá para deduzir
+    await responderPedidoNovaSenha(id, adminToken, ids.Diego, true);
+    const login = await entrar(id, "Diego", "diego-novo");
+    expect(await revelarAmigo(id, sessaoDeLogin(id, login))).toEqual(original);
+  });
+
+  it("duas pessoas sem recuperação e AS DUAS esqueceram: recupera uma, depois a outra, ambas com o mesmo amigo", async () => {
+    const { id, adminToken, sessoes, ids } = await grupoCom(["Ana", "Bruno", "Carla", "Diego", "Elisa"]);
+    await sortear(id, adminToken);
+    const originalCarla = await revelarAmigo(id, sessoes.Carla);
+    const originalDiego = await revelarAmigo(id, sessoes.Diego);
+    await atualizarGrupo(id, (g) => {
+      for (const p of g.participantes) if (p.nome === "Carla" || p.nome === "Diego") delete p.chavePrivadaServidor;
+    });
+    await pedirNovaSenha(id, "Carla", "carla-nova");
+    await pedirNovaSenha(id, "Diego", "diego-novo");
+    await responderPedidoNovaSenha(id, adminToken, ids.Carla, true); // Diego ainda sem recuperação: usa o círculo
+    await responderPedidoNovaSenha(id, adminToken, ids.Diego, true); // agora a Carla já tem recuperação
+    const carla = await entrar(id, "Carla", "carla-nova");
+    const diego = await entrar(id, "Diego", "diego-novo");
+    expect(await revelarAmigo(id, sessaoDeLogin(id, carla))).toEqual(originalCarla);
+    expect(await revelarAmigo(id, sessaoDeLogin(id, diego))).toEqual(originalDiego);
+  });
+
+  it("três pessoas sem recuperação (contando quem esqueceu): não chuta", async () => {
+    const { id, adminToken, ids } = await grupoCom(["Ana", "Bruno", "Carla", "Diego", "Elisa"]);
+    await sortear(id, adminToken);
+    await atualizarGrupo(id, (g) => {
+      for (const p of g.participantes) if (["Carla", "Diego", "Elisa"].includes(p.nome)) delete p.chavePrivadaServidor;
+    });
+    await pedirNovaSenha(id, "Carla", "carla-nova");
+    await esperaErro(responderPedidoNovaSenha(id, adminToken, ids.Carla, true), 409, "Diego, Elisa");
+  });
+
+  it("dedução com uma segunda pessoa sem recuperação acerta sempre: um sorteio de cada tamanho, de 3 a 9 pessoas, com casais", async () => {
+    for (let rodada = 0; rodada < 7; rodada++) {
+      const n = 3 + (rodada % 7);
+      const nomes = Array.from({ length: n }, (_, i) => `P${i}`);
+      const { id, adminToken, sessoes, ids } = await grupoCom(nomes);
+      if (n >= 4) await adicionarExclusao(id, adminToken, ids.P0, ids.P1);
+      await sortear(id, adminToken);
+      const embaralhados = [...nomes].sort(() => Math.random() - 0.5);
+      const [alvo, outro] = embaralhados;
+      const original = await revelarAmigo(id, sessoes[alvo]);
+      await atualizarGrupo(id, (g) => {
+        for (const p of g.participantes) if (p.nome === alvo || p.nome === outro) delete p.chavePrivadaServidor;
+      });
+      await pedirNovaSenha(id, alvo, "nova-senha");
+      await responderPedidoNovaSenha(id, adminToken, ids[alvo], true);
+      const login = await entrar(id, alvo, "nova-senha");
+      expect(await revelarAmigo(id, sessaoDeLogin(id, login))).toEqual(original);
+    }
+  }, 240_000);
+
+  it("o painel mostra quem ainda não ativou a recuperação", async () => {
+    const { id, adminToken } = await grupoCom(["Ana", "Bruno", "Carla"]);
+    await tirarCustodia(id);
+    await entrar(id, "Bruno", "senha-Bruno");
+    const painel = await painelAdmin(id, adminToken);
+    const ativos = Object.fromEntries(painel.participantes.map((p) => [p.nome, p.recuperacaoAtiva]));
+    expect(ativos).toEqual({ Ana: false, Bruno: true, Carla: false });
+  });
+
+  it("pedido feito antes do sorteio e aprovado depois dele também recupera o mesmo amigo", async () => {
     const { id, adminToken, ids } = await grupoCom(["Ana", "Bruno", "Carla"]);
     await tirarCustodia(id);
     await pedirNovaSenha(id, "Ana", "ana-nova"); // gera par novo (não havia resultado)
     await sortear(id, adminToken); // o resultado da Ana é cifrado para o par ANTIGO
-    await esperaErro(responderPedidoNovaSenha(id, adminToken, ids.Ana, true), 409, "pedir a nova senha de novo");
-    expect((await painelAdmin(id, adminToken)).pedidosNovaSenha).toEqual([]); // descartado e gravado
-    const login = await entrar(id, "Ana", "senha-Ana"); // a senha antiga segue funcionando
-    await expect(revelarAmigo(id, sessaoDeLogin(id, login))).resolves.toHaveProperty("nome");
+    const antigo = await entrar(id, "Ana", "senha-Ana");
+    const original = await revelarAmigo(id, sessaoDeLogin(id, antigo));
+    await entrar(id, "Bruno", "senha-Bruno");
+    await entrar(id, "Carla", "senha-Carla");
+    await responderPedidoNovaSenha(id, adminToken, ids.Ana, true);
+    const login = await entrar(id, "Ana", "ana-nova");
+    expect(await revelarAmigo(id, sessaoDeLogin(id, login))).toEqual(original);
   });
 
   it("reabrir as inscrições não atrapalha um pedido pendente", async () => {
