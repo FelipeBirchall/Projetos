@@ -19,7 +19,14 @@ import {
 type Painel = {
   grupo: InfoGrupo;
   sorteadoEm: string | null;
-  participantes: { id: string; nome: string; criadoEm: string; visualizou: boolean; senhaRedefinidaEm: string | null }[];
+  participantes: {
+    id: string;
+    nome: string;
+    criadoEm: string;
+    visualizou: boolean;
+    senhaRedefinidaEm: string | null;
+    recuperacaoAtiva: boolean;
+  }[];
   exclusoes: [string, string][];
   pedidosNovaSenha: { id: string; nome: string; criadoEm: string }[];
 };
@@ -245,6 +252,9 @@ export default function PainelOrganizador() {
                         Senha trocada em {dataHora(p.senhaRedefinidaEm)}
                       </small>
                     )}
+                    {!p.recuperacaoAtiva && (
+                      <small className="aviso-recuperacao">Ainda não ativou a recuperação de senha</small>
+                    )}
                   </td>
                   <td>
                     {sorteado ? (
@@ -272,6 +282,13 @@ export default function PainelOrganizador() {
               ))}
             </tbody>
           </table>
+        )}
+        {participantes.some((p) => !p.recuperacaoAtiva) && (
+          <Aviso tipo="info">
+            {participantes.filter((p) => !p.recuperacaoAtiva).length} pessoa(s) ainda não ativaram a recuperação de senha.
+            Peça para entrarem no site uma vez com a senha delas. Assim, se alguém esquecer a senha, dá para recuperar
+            sem refazer o sorteio.
+          </Aviso>
         )}
         {sorteado && (
           <>

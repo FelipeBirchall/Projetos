@@ -292,7 +292,7 @@ describe("sorteio completo e revelação (RN08–RN16)", () => {
     const texto = JSON.stringify(painel);
     expect(texto).not.toMatch(/amigoCifrado|cifrad|chavePrivada|chavePublica|chaveServidor|senhaHash|saltSenha|saltChave|"chave"|tirou/i);
     for (const p of painel.participantes) {
-      expect(Object.keys(p).sort()).toEqual(["criadoEm", "id", "nome", "senhaRedefinidaEm", "visualizou"]);
+      expect(Object.keys(p).sort()).toEqual(["criadoEm", "id", "nome", "recuperacaoAtiva", "senhaRedefinidaEm", "visualizou"]);
     }
   });
 

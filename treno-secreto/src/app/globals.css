@@ -782,6 +782,15 @@ a {
   color: var(--tinta-suave);
 }
 
+/* aviso no painel: participante sem recuperação de senha ativada */
+.aviso-recuperacao {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: #9a6b00;
+}
+
 /* campo de senha com botão de olho */
 .campo-senha {
   position: relative;

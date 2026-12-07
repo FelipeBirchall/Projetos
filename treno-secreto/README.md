@@ -49,7 +49,7 @@ Sem o Upstash conectado, o site avisa "Armazenamento não configurado" em vez de
 npm test
 ```
 
-São 117 testes automatizados (Vitest), divididos em sete arquivos dentro de `testes/`:
+São 123 testes automatizados (Vitest), divididos em sete arquivos dentro de `testes/`:
 
 - `sorteio.test.ts`: ninguém tira a si mesmo, o sorteio forma um ciclo único, casais nunca se tiram, sorteios impossíveis são detectados e não há viés estatístico.
 - `cripto.test.ts`: só a senha certa abre o resultado, um participante não abre o de outro e nada fica em texto puro.
@@ -92,5 +92,5 @@ Os testes usam uma pasta temporária e nunca mexem em `data/`.
 | RN11 / RN12 | O sorteio usa `crypto.randomInt` e o resultado em claro não é guardado. |
 | RN16 / RN17 | Nenhuma rota lista pares. Os nomes aparecem sempre em ordem alfabética. |
 | RN18 | 5 senhas erradas bloqueiam o acesso por 15 minutos. |
-| RN19 | Senha esquecida: a pessoa pede uma nova senha e o organizador aprova. O resultado do sorteio é preservado. Contas antigas que nunca entraram depois do recurso só trocam a senha antes do sorteio (ou refazendo o sorteio). |
+| RN19 | Senha esquecida: a pessoa pede uma nova senha e o organizador aprova. O resultado do sorteio é preservado. Para contas antigas (sem recuperação ativada) depois do sorteio, o amigo é deduzido pelo círculo do sorteio, desde que no máximo mais uma pessoa esteja sem recuperação; senão, o site diz quem precisa entrar no site uma vez. |
 | RN20 | A lista de desejos só aparece para quem tirou a pessoa. |
