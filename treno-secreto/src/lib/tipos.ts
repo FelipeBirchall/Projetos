@@ -17,6 +17,30 @@ export type Participante = {
   listaDesejos: string[];
   tentativasFalhas: number;
   bloqueadoAte: string | null;
+  /**
+   * Cópia da chave privada cifrada com a chave de custódia do servidor.
+   * Só serve para trocar a senha num "esqueci minha senha" aprovado pelo organizador.
+   */
+  chavePrivadaServidor?: string;
+  /** Quando a senha foi trocada pela última vez via "esqueci minha senha". */
+  senhaRedefinidaEm?: string | null;
+  /** Pedido de nova senha aguardando o organizador (a senha nova nunca é guardada em texto). */
+  pedidoNovaSenha?: PedidoNovaSenha | null;
+};
+
+export type PedidoNovaSenha = {
+  criadoEm: string;
+  saltSenha: string;
+  senhaHash: string;
+  saltChave: string;
+  /** Chave privada já cifrada com a senha nova, pronta para entrar em vigor ao aprovar. */
+  chavePrivadaCifrada: string;
+  /**
+   * Só quando a pessoa ainda não tinha cópia de custódia e o sorteio não tinha acontecido:
+   * nesse caso geramos um par de chaves novo (não há resultado a preservar).
+   */
+  chavePublica?: string;
+  chavePrivadaServidor?: string;
 };
 
 export type StatusGrupo = "aberto" | "sorteado";

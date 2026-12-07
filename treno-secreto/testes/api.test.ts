@@ -202,7 +202,7 @@ describe("API HTTP — fluxo completo", () => {
       await pessoas.Ana.chamar(rotaEu.GET as Handler, { id }),
     ];
     for (const r of respostas) {
-      expect(JSON.stringify(r.json)).not.toMatch(/amigo|cifrad|chave|senha|salt|tirou/i);
+      expect(JSON.stringify(r.json)).not.toMatch(/amigoCifrado|cifrad|chavePrivada|chavePublica|chaveServidor|senhaHash|saltSenha|saltChave|"chave"|tirou/i);
     }
   });
 });

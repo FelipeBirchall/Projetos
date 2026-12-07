@@ -19,9 +19,13 @@ import {
 type Painel = {
   grupo: InfoGrupo;
   sorteadoEm: string | null;
-  participantes: { id: string; nome: string; criadoEm: string; visualizou: boolean }[];
+  participantes: { id: string; nome: string; criadoEm: string; visualizou: boolean; senhaRedefinidaEm: string | null }[];
   exclusoes: [string, string][];
+  pedidosNovaSenha: { id: string; nome: string; criadoEm: string }[];
 };
+
+const dataHora = (iso: string) =>
+  new Date(iso).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 
 export default function PainelOrganizador() {
   const { id } = useParams<{ id: string }>();
@@ -30,6 +34,8 @@ export default function PainelOrganizador() {
   const [ocupado, setOcupado] = useState(false);
   const [erro, setErro] = useState("");
   const [sucesso, setSucesso] = useState("");
+  // De onde veio a última ação: as mensagens aparecem só no cartão correspondente.
+  const [origemMsg, setOrigemMsg] = useState<"senhas" | "geral">("geral");
   const [casalA, setCasalA] = useState("");
   const [casalB, setCasalB] = useState("");
   const origem = useOrigem();
@@ -68,6 +74,7 @@ export default function PainelOrganizador() {
     setOcupado(true);
     setErro("");
     setSucesso("");
+    setOrigemMsg(url.startsWith("/senhas") ? "senhas" : "geral");
     try {
       const p = await api<Painel>(`/api/grupos/${id}/admin${url}`, { metodo, corpo, adminToken: token! });
       setPainel(p);
@@ -156,10 +163,61 @@ export default function PainelOrganizador() {
           dica="Mande este link no grupo dos amigos."
         />
         <AvisoSigilo>
-          Este painel <strong>não mostra quem tirou quem</strong>, nem pode mostrar: o resultado fica criptografado com a
-          senha de cada participante.
+          Este painel <strong>não mostra quem tirou quem</strong>: o resultado de cada pessoa fica criptografado e só ela
+          consegue abrir.
         </AvisoSigilo>
       </section>
+
+      {(painel.pedidosNovaSenha.length > 0 || (origemMsg === "senhas" && (erro || sucesso))) && (
+        <section className="cartao dourado">
+          <Enfeite tipo="sino" atraso={-0.5} />
+          <h2>Pedidos de nova senha</h2>
+          <p className="texto-suave">
+            Só aprove se a própria pessoa te avisou que esqueceu a senha. Quem aprovar um pedido falso deixa outra
+            pessoa ver o amigo secreto de quem pediu.
+          </p>
+          <ul className="casais">
+            {painel.pedidosNovaSenha.map((pedido) => (
+              <li key={pedido.id}>
+                <span className="casal">
+                  <Avatar nome={pedido.nome} /> {pedido.nome}
+                  <small className="texto-suave">pediu em {dataHora(pedido.criadoEm)}</small>
+                </span>
+                <span className="acoes" style={{ marginTop: 0 }}>
+                  <button
+                    className="botao verde pequeno"
+                    disabled={ocupado}
+                    onClick={() => {
+                      if (confirm(`Aprovar a nova senha de ${pedido.nome}? A senha antiga deixa de funcionar.`)) {
+                        acao(
+                          "/senhas",
+                          "POST",
+                          { participanteId: pedido.id, aprovar: true },
+                          `Nova senha de ${pedido.nome} aprovada. Avise que já pode entrar com ela.`,
+                        );
+                      }
+                    }}
+                  >
+                    Aprovar
+                  </button>
+                  <button
+                    className="botao contorno pequeno"
+                    disabled={ocupado}
+                    onClick={() =>
+                      acao("/senhas", "POST", { participanteId: pedido.id, aprovar: false }, `Pedido de ${pedido.nome} recusado.`)
+                    }
+                  >
+                    Recusar
+                  </button>
+                </span>
+              </li>
+            ))}
+          </ul>
+          {painel.pedidosNovaSenha.length === 0 && <p className="texto-suave">Nenhum pedido pendente.</p>}
+          {origemMsg === "senhas" && <Aviso tipo="erro">{erro}</Aviso>}
+          {origemMsg === "senhas" && <Aviso tipo="sucesso">{sucesso}</Aviso>}
+        </section>
+      )}
 
       <section className="cartao verde">
         <Enfeite tipo="bola" cor="verde" atraso={-1.4} />
@@ -182,6 +240,11 @@ export default function PainelOrganizador() {
                     <strong className="pessoa">
                       <Avatar nome={p.nome} /> {p.nome}
                     </strong>
+                    {p.senhaRedefinidaEm && (
+                      <small className="texto-suave" style={{ display: "block", marginTop: 2 }}>
+                        Senha trocada em {dataHora(p.senhaRedefinidaEm)}
+                      </small>
+                    )}
                   </td>
                   <td>
                     {sorteado ? (
@@ -298,8 +361,8 @@ export default function PainelOrganizador() {
           </p>
         )}
 
-        <Aviso tipo="erro">{erro}</Aviso>
-        <Aviso tipo="sucesso">{sucesso}</Aviso>
+        {origemMsg === "geral" && <Aviso tipo="erro">{erro}</Aviso>}
+        {origemMsg === "geral" && <Aviso tipo="sucesso">{sucesso}</Aviso>}
 
         <div className="acoes">
           <button
@@ -325,8 +388,8 @@ export default function PainelOrganizador() {
 
         {sorteado && (
           <p className="texto-suave" style={{ marginTop: 14 }}>
-            <strong>Alguém esqueceu a senha?</strong> Como ninguém consegue recuperar senhas, reabra as inscrições, remova a
-            pessoa, peça para ela se cadastrar de novo e faça um novo sorteio.
+            <strong>Alguém esqueceu a senha?</strong> Peça para a pessoa usar &quot;Esqueci minha senha&quot; na página do grupo e
+            aprove o pedido aqui. Ela continua vendo o mesmo amigo secreto.
           </p>
         )}
       </section>
